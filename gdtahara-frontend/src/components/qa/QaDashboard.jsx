@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import {
   Alert,
+  Badge,
   Box,
   Button,
   Card,
@@ -498,6 +499,20 @@ const SetupInspectionTab = () => {
 const QaDashboard = () => {
   const [activeTab, setActiveTab] = useState(0);
 
+  // ── Global pending count (shows badge + banner regardless of active tab) ──
+  const [pendingCount, setPendingCount] = useState(0);
+  useEffect(() => {
+    const fetchCount = async () => {
+      try {
+        const data = await getSetupQaInspections('ACTIVE');
+        setPendingCount(Array.isArray(data) ? data.filter(i => i.status === 'PENDING').length : 0);
+      } catch {}
+    };
+    fetchCount();
+    const timer = setInterval(fetchCount, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
   // ── Tab 0 state (existing NG log feature) ─────────────────────────────────
   const [activeReports, setActiveReports] = useState([]);
   const [selectedReport, setSelectedReport] = useState(null);
@@ -692,10 +707,31 @@ const QaDashboard = () => {
 
   return (
     <Box>
+      {/* ── Persistent banner (visible on all tabs) ─────────────────────────── */}
+      {pendingCount > 0 && activeTab !== 1 && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 1.5, fontWeight: 600 }}
+          action={
+            <Button size="small" color="inherit" onClick={() => setActiveTab(1)}>
+              ดูรายการ
+            </Button>
+          }
+        >
+          🔔 มีคำขอตรวจสอบ Setup รอ QA อยู่ {pendingCount} รายการ
+        </Alert>
+      )}
+
       <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
         <Tabs value={activeTab} onChange={(_, v) => { setActiveTab(v); setSelectedReport(null); }}>
           <Tab label="NG บันทึก" />
-          <Tab label="ตรวจสอบ Setup" />
+          <Tab
+            label={
+              <Badge badgeContent={pendingCount || null} color="error" sx={{ '& .MuiBadge-badge': { right: -8, top: -2 } }}>
+                ตรวจสอบ Setup
+              </Badge>
+            }
+          />
         </Tabs>
       </Box>
       {activeTab === 0 && ngLogContent}

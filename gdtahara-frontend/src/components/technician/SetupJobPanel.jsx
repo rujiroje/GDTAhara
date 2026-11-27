@@ -50,6 +50,7 @@ const SetupJobPanel = () => {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [qaStatusMap, setQaStatusMap] = useState({}); // jobId → { status }
 
   // Expand/collapse for zones
   const [showAllToday, setShowAllToday] = useState(false);
@@ -92,14 +93,21 @@ const SetupJobPanel = () => {
       Object.keys(prevQaStatusMapRef.current).forEach(id => {
         if (!ipJobs.some(j => String(j.id) === id)) delete prevQaStatusMapRef.current[id];
       });
-      // Fetch baseline for jobs not yet tracked
-      ipJobs
-        .filter(job => prevQaStatusMapRef.current[job.id] === undefined)
-        .forEach(job => {
-          getSetupQaInspectionForJob(job.id).then(insp => {
-            if (insp?.status) prevQaStatusMapRef.current[job.id] = insp.status;
-          }).catch(() => {});
-        });
+      // Fetch QA status for all IN_PROGRESS jobs (for card display + change detection)
+      const qaResults = await Promise.allSettled(
+        ipJobs.map(job => getSetupQaInspectionForJob(job.id).then(r => [job.id, r]))
+      );
+      const newQaMap = {};
+      qaResults.forEach(r => {
+        if (r.status === 'fulfilled' && r.value?.[1]) {
+          const [jobId, insp] = r.value;
+          newQaMap[jobId] = { status: insp.status };
+          if (prevQaStatusMapRef.current[jobId] === undefined) {
+            prevQaStatusMapRef.current[jobId] = insp.status;
+          }
+        }
+      });
+      setQaStatusMap(newQaMap);
     } catch (err) {
       setLoadError(`โหลดงาน Setup ไม่สำเร็จ: ${err?.response?.data?.message || err.message}`);
     } finally {
@@ -127,18 +135,27 @@ const SetupJobPanel = () => {
     const interval = setInterval(async () => {
       for (const job of inProgressJobs) {
         if (timeLogJobRef.current?.id === job.id) continue; // dialog handles this job
-        if (prevQaStatusMapRef.current[job.id] !== 'PENDING') continue;
+        // Only poll while inspection might still change
+        const cur = prevQaStatusMapRef.current[job.id];
+        if (cur === 'PASS' || cur === 'FAIL') continue;
         try {
           const insp = await getSetupQaInspectionForJob(job.id);
-          if (!insp || insp.status === 'PENDING') continue;
-          // Status changed PENDING → PASS/FAIL
-          prevQaStatusMapRef.current[job.id] = insp.status;
-          const machineName = job.machineName || `Machine ${job.machineId}`;
-          if (insp.status === 'PASS') {
-            showSnack(`✅ QA ผ่านแล้ว — ${machineName}`, 'success', 8000);
-          } else {
-            const reasons = Array.isArray(insp.failReasons) ? insp.failReasons.join(', ') : '';
-            showSnack(`❌ QA ไม่ผ่าน — ${machineName}${reasons ? ': ' + reasons : ''}`, 'error', 8000);
+          if (!insp) continue;
+          const prevStatus = prevQaStatusMapRef.current[job.id];
+          const newStatus = insp.status;
+          // Update card display whenever status changes
+          if (prevStatus !== newStatus) {
+            prevQaStatusMapRef.current[job.id] = newStatus;
+            setQaStatusMap(prev => ({ ...prev, [job.id]: { status: newStatus } }));
+          }
+          if (prevStatus === 'PENDING' && (newStatus === 'PASS' || newStatus === 'FAIL')) {
+            const machineName = job.machineName || `Machine ${job.machineId}`;
+            if (newStatus === 'PASS') {
+              showSnack(`✅ QA ผ่านแล้ว — ${machineName}`, 'success', 8000);
+            } else {
+              const reasons = Array.isArray(insp.failReasons) ? insp.failReasons.join(', ') : '';
+              showSnack(`❌ QA ไม่ผ่าน — ${machineName}${reasons ? ': ' + reasons : ''}`, 'error', 8000);
+            }
           }
         } catch { /* ignore */ }
       }
@@ -235,6 +252,15 @@ const SetupJobPanel = () => {
                 <Chip label="เลยกำหนด" color="error" size="small" sx={{ ml: 1, fontSize: '0.7rem' }} />
               )}
             </Typography>
+            {/* QA inspection status badge (IN_PROGRESS jobs only) */}
+            {job.status === 'IN_PROGRESS' && qaStatusMap[job.id] && (() => {
+              const qs = qaStatusMap[job.id].status;
+              if (qs === 'PENDING')  return <Chip label="⏳ รอ QA" color="warning" size="small" sx={{ mt: 0.5 }} />;
+              if (qs === 'ACCEPTED') return <Chip label="🔍 QA กำลังตรวจ" color="info" size="small" sx={{ mt: 0.5 }} />;
+              if (qs === 'PASS')     return <Chip label="✅ QA ผ่าน" color="success" size="small" sx={{ mt: 0.5 }} />;
+              if (qs === 'FAIL')     return <Chip label="❌ QA ไม่ผ่าน" color="error" size="small" sx={{ mt: 0.5 }} />;
+              return null;
+            })()}
             <Typography variant="body2" color="text.secondary">
               วันที่: {job.planDate}
               &nbsp;&nbsp;|&nbsp;&nbsp;
