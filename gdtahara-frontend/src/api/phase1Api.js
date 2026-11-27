@@ -362,11 +362,24 @@ export const getSetupQaInspections = async (status = 'PENDING') => {
   return response.data;
 };
 
+/** QA accepts a setup inspection (PENDING → ACCEPTED, starts timer). */
+export const acceptSetupQaInspection = async (inspectionId) => {
+  const response = await axiosInstance.post(`/qa/setup-inspections/${inspectionId}/accept`);
+  return response.data;
+};
+
 /** QA responds to a setup inspection (pass/fail). */
-export const respondSetupQaInspection = async (inspectionId, pass, failReasons, notes) => {
+export const respondSetupQaInspection = async (inspectionId, pass, failReasons, notes, rejectReasonCategory = null) => {
   const response = await axiosInstance.put(`/qa/setup-inspections/${inspectionId}/respond`, {
-    pass, failReasons, notes,
+    pass, failReasons, notes, rejectReasonCategory,
   });
+  return response.data;
+};
+
+/** List active QA reject reason categories. */
+export const getQaRejectReasons = async (category = null) => {
+  const params = category ? { category } : {};
+  const response = await axiosInstance.get('/qa/reject-reasons', { params });
   return response.data;
 };
 

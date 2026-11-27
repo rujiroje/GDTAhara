@@ -448,6 +448,10 @@ const SetupTimeLogDialog = ({ job, open, onClose, onCompleted }) => {
       setError('รอ QA ตรวจสอบ Activity Q ล่าสุด — ยังไม่สามารถกด Setup เสร็จสิ้นได้');
       return;
     }
+    if (latestQInsp?.status === 'ACCEPTED') {
+      setError('QA กำลังตรวจสอบอยู่ — กรุณารอให้ QA บันทึกผลก่อน จึงจะกด Setup เสร็จสิ้นได้');
+      return;
+    }
     if (latestQInsp?.status === 'FAIL') {
       setError('QA ล่าสุดไม่ผ่าน — กรุณาแก้ไขปัญหาแล้วทำ Activity Q ใหม่จนผ่านก่อน จึงจะกด Setup เสร็จสิ้นได้');
       return;
@@ -599,8 +603,16 @@ const SetupTimeLogDialog = ({ job, open, onClose, onCompleted }) => {
                       {log.activityCode === 'Q' && qaInspectionMap[log.id] && (
                         <Chip
                           size="small"
-                          label={qaInspectionMap[log.id].status === 'PENDING' ? 'QA: รอตรวจ' : qaInspectionMap[log.id].status === 'PASS' ? 'QA: ผ่าน ✓' : 'QA: ไม่ผ่าน ✗'}
-                          color={qaInspectionMap[log.id].status === 'PASS' ? 'success' : qaInspectionMap[log.id].status === 'FAIL' ? 'error' : 'warning'}
+                          label={
+                            qaInspectionMap[log.id].status === 'ACCEPTED' ? 'QA: กำลังตรวจ' :
+                            qaInspectionMap[log.id].status === 'PASS' ? 'QA: ผ่าน ✓' :
+                            qaInspectionMap[log.id].status === 'FAIL' ? 'QA: ไม่ผ่าน ✗' : 'QA: รอตรวจ'
+                          }
+                          color={
+                            qaInspectionMap[log.id].status === 'PASS' ? 'success' :
+                            qaInspectionMap[log.id].status === 'FAIL' ? 'error' :
+                            qaInspectionMap[log.id].status === 'ACCEPTED' ? 'info' : 'warning'
+                          }
                           sx={{ mr: 0.5 }}
                         />
                       )}
@@ -709,15 +721,31 @@ const SetupTimeLogDialog = ({ job, open, onClose, onCompleted }) => {
                             )}
                             {log.activityCode === 'Q' && qaInspectionMap[log.id] && (
                               <Box sx={{ mt: 0.25 }}>
-                                <Tooltip title={qaInspectionMap[log.id].status !== 'PENDING' ? 'คลิกเพื่อดูรายละเอียดผล QA' : ''}>
+                                <Tooltip title={
+                                  qaInspectionMap[log.id].status === 'PASS' || qaInspectionMap[log.id].status === 'FAIL'
+                                    ? 'คลิกเพื่อดูรายละเอียดผล QA' : ''
+                                }>
                                   <Chip
                                     size="small"
-                                    label={qaInspectionMap[log.id].status === 'PENDING' ? 'QA: รอตรวจ' : qaInspectionMap[log.id].status === 'PASS' ? 'QA: ผ่าน ✓' : 'QA: ไม่ผ่าน ✗'}
-                                    color={qaInspectionMap[log.id].status === 'PASS' ? 'success' : qaInspectionMap[log.id].status === 'FAIL' ? 'error' : 'warning'}
-                                    onClick={qaInspectionMap[log.id].status !== 'PENDING'
-                                      ? () => setExpandedQaLogId(expandedQaLogId === log.id ? null : log.id)
-                                      : undefined}
-                                    sx={qaInspectionMap[log.id].status !== 'PENDING' ? { cursor: 'pointer' } : {}}
+                                    label={
+                                      qaInspectionMap[log.id].status === 'ACCEPTED' ? 'QA: กำลังตรวจ' :
+                                      qaInspectionMap[log.id].status === 'PASS' ? 'QA: ผ่าน ✓' :
+                                      qaInspectionMap[log.id].status === 'FAIL' ? 'QA: ไม่ผ่าน ✗' : 'QA: รอตรวจ'
+                                    }
+                                    color={
+                                      qaInspectionMap[log.id].status === 'PASS' ? 'success' :
+                                      qaInspectionMap[log.id].status === 'FAIL' ? 'error' :
+                                      qaInspectionMap[log.id].status === 'ACCEPTED' ? 'info' : 'warning'
+                                    }
+                                    onClick={
+                                      qaInspectionMap[log.id].status === 'PASS' || qaInspectionMap[log.id].status === 'FAIL'
+                                        ? () => setExpandedQaLogId(expandedQaLogId === log.id ? null : log.id)
+                                        : undefined
+                                    }
+                                    sx={
+                                      qaInspectionMap[log.id].status === 'PASS' || qaInspectionMap[log.id].status === 'FAIL'
+                                        ? { cursor: 'pointer' } : {}
+                                    }
                                   />
                                 </Tooltip>
                                 {qaInspectionMap[log.id].status === 'FAIL' && qaInspectionMap[log.id].failReasons?.length > 0 && (

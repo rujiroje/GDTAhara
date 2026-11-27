@@ -16,16 +16,51 @@ import {
   DialogTitle,
   FormControlLabel,
   IconButton,
+  MenuItem,
+  Select,
+  FormControl,
+  InputLabel,
   Snackbar,
   Tab,
   Tabs,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CancelIcon from '@mui/icons-material/Cancel';
-import { getSetupQaInspections, respondSetupQaInspection, uploadSetupJobPhoto } from '../../api/phase1Api';
+import {
+  getSetupQaInspections,
+  acceptSetupQaInspection,
+  respondSetupQaInspection,
+  uploadSetupJobPhoto,
+  getQaRejectReasons,
+} from '../../api/phase1Api';
 import MachineSelectGrid from '../common/MachineSelectGrid';
+
+// Live elapsed timer component (shows HH:MM:SS from a given ISO timestamp)
+const ElapsedTimer = ({ fromIso }) => {
+  const [elapsed, setElapsed] = React.useState('');
+  React.useEffect(() => {
+    if (!fromIso) return;
+    const start = new Date(fromIso).getTime();
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      const h = Math.floor(diff / 3600);
+      const m = Math.floor((diff % 3600) / 60);
+      const s = diff % 60;
+      setElapsed(
+        (h > 0 ? String(h).padStart(2, '0') + ':' : '') +
+        String(m).padStart(2, '0') + ':' +
+        String(s).padStart(2, '0')
+      );
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [fromIso]);
+  return <>{elapsed}</>;
+};
 
 // --- Fail reasons for setup QA ---
 const SETUP_FAIL_REASONS = [
@@ -85,6 +120,9 @@ const SetupInspectionTab = () => {
   const [newlyArrivedIds, setNewlyArrivedIds] = useState(new Set());
   const knownIdsRef = useRef(null); // null = not yet initialized
 
+  // Accept state
+  const [accepting, setAccepting] = useState(null); // inspId being accepted
+
   // Pass dialog state
   const [passTarget, setPassTarget] = useState(null);
   const [passNotes, setPassNotes] = useState('');
@@ -94,14 +132,22 @@ const SetupInspectionTab = () => {
   // Fail dialog state
   const [failTarget, setFailTarget] = useState(null);
   const [selectedReasons, setSelectedReasons] = useState([]);
+  const [rejectReasonCategory, setRejectReasonCategory] = useState('');
   const [failNotes, setFailNotes] = useState('');
   const [failPhotos, setFailPhotos] = useState([]);
   const [submitting, setSubmitting] = useState(false);
 
+  // Reject reason master
+  const [rejectReasons, setRejectReasons] = useState([]);
+
+  useEffect(() => {
+    getQaRejectReasons('SETUP_QUALITY').then(setRejectReasons).catch(() => {});
+  }, []);
+
   const loadInspections = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const data = await getSetupQaInspections('PENDING');
+      const data = await getSetupQaInspections('ACTIVE');
       setInspections(data);
       setLastRefreshed(new Date());
       // Detect newly arrived inspections (skip on first load)
@@ -127,6 +173,19 @@ const SetupInspectionTab = () => {
     const timer = setInterval(() => loadInspections(true), 30000);
     return () => clearInterval(timer);
   }, [loadInspections]);
+
+  const handleAccept = async (insp) => {
+    setAccepting(insp.id);
+    try {
+      const updated = await acceptSetupQaInspection(insp.id);
+      setInspections(prev => prev.map(i => i.id === updated.id ? updated : i));
+      setSuccessAlert(`✓ รับเรื่องแล้ว — ${insp.machineName || `Job #${insp.jobId}`} (เริ่มจับเวลา)`);
+    } catch (e) {
+      setErrorAlert(e?.response?.data || 'รับเรื่องไม่สำเร็จ');
+    } finally {
+      setAccepting(null);
+    }
+  };
 
   const openPassDialog = (insp) => {
     setPassTarget(insp);
@@ -163,6 +222,7 @@ const SetupInspectionTab = () => {
   const openFailDialog = (insp) => {
     setFailTarget(insp);
     setSelectedReasons([]);
+    setRejectReasonCategory('');
     setFailNotes('');
     setFailPhotos([]);
   };
@@ -189,7 +249,7 @@ const SetupInspectionTab = () => {
     }
     setSubmitting(true);
     try {
-      await respondSetupQaInspection(failTarget.id, false, selectedReasons, failNotes);
+      await respondSetupQaInspection(failTarget.id, false, selectedReasons, failNotes, rejectReasonCategory || null);
       for (const p of failPhotos) {
         await uploadSetupJobPhoto(failTarget.jobId, p.file, null, failTarget.id);
       }
@@ -241,50 +301,84 @@ const SetupInspectionTab = () => {
         <Alert severity="info">ไม่มีรายการรอตรวจสอบ Setup</Alert>
       )}
 
-      {inspections.map(insp => (
-        <Card key={insp.id} variant="outlined" sx={{
-          mb: 1.5,
-          borderColor: newlyArrivedIds.has(insp.id) ? 'info.main' : 'warning.main',
-          borderWidth: newlyArrivedIds.has(insp.id) ? 2 : 1,
-          boxShadow: newlyArrivedIds.has(insp.id) ? '0 0 0 3px rgba(2,136,209,0.2)' : 'none',
-          transition: 'all 0.4s ease',
-        }}>
-          <CardContent sx={{ pb: 0.5 }}>
-            <Typography variant="subtitle1" fontWeight={700}>
-              {insp.machineName || `Job #${insp.jobId}`}
-              {insp.machineType && (
-                <Chip label={insp.machineType} size="small" sx={{ ml: 1, fontSize: '0.7rem' }} />
+      {inspections.map(insp => {
+        const isAccepted = insp.status === 'ACCEPTED';
+        const borderColor = isAccepted ? 'primary.main'
+          : newlyArrivedIds.has(insp.id) ? 'info.main' : 'warning.main';
+        return (
+          <Card key={insp.id} variant="outlined" sx={{
+            mb: 1.5,
+            borderColor,
+            borderWidth: isAccepted || newlyArrivedIds.has(insp.id) ? 2 : 1,
+            boxShadow: isAccepted ? '0 0 0 3px rgba(25,118,210,0.15)'
+              : newlyArrivedIds.has(insp.id) ? '0 0 0 3px rgba(2,136,209,0.2)' : 'none',
+            transition: 'all 0.4s ease',
+          }}>
+            <CardContent sx={{ pb: 0.5 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Typography variant="subtitle1" fontWeight={700}>
+                  {insp.machineName || `Job #${insp.jobId}`}
+                </Typography>
+                {insp.machineType && (
+                  <Chip label={insp.machineType} size="small" sx={{ fontSize: '0.7rem' }} />
+                )}
+                {isAccepted ? (
+                  <Chip
+                    label={<>⏱ <ElapsedTimer fromIso={insp.acceptedAt} /></>}
+                    color="primary" size="small"
+                    sx={{ fontFamily: 'monospace', fontWeight: 700 }}
+                  />
+                ) : (
+                  <Chip label="รอตรวจสอบ" color="warning" size="small" />
+                )}
+              </Box>
+              <Typography variant="body2" color="text.secondary">
+                {insp.fromProduct || '—'} → {insp.toProduct || '—'}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                ร้องขอ: {fmtTime(insp.requestedAt)}
+                {isAccepted && insp.acceptedByUsername && (
+                  <> · รับเรื่องโดย <strong>{insp.acceptedByUsername}</strong></>
+                )}
+              </Typography>
+            </CardContent>
+            <CardActions sx={{ pt: 0 }}>
+              {!isAccepted && (
+                <Tooltip title="รับเรื่องเพื่อเริ่มจับเวลา">
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="primary"
+                    startIcon={accepting === insp.id ? <CircularProgress size={14} color="inherit" /> : null}
+                    onClick={() => handleAccept(insp)}
+                    disabled={accepting === insp.id}
+                  >
+                    รับเรื่อง
+                  </Button>
+                </Tooltip>
               )}
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {insp.fromProduct || '—'} → {insp.toProduct || '—'}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              ร้องขอ: {fmtTime(insp.requestedAt)}
-            </Typography>
-          </CardContent>
-          <CardActions sx={{ pt: 0 }}>
-            <Button
-              size="small"
-              variant="contained"
-              color="success"
-              startIcon={<CheckCircleIcon />}
-              onClick={() => openPassDialog(insp)}
-            >
-              ผ่าน
-            </Button>
-            <Button
-              size="small"
-              variant="contained"
-              color="error"
-              startIcon={<CancelIcon />}
-              onClick={() => openFailDialog(insp)}
-            >
-              ไม่ผ่าน
-            </Button>
-          </CardActions>
-        </Card>
-      ))}
+              <Button
+                size="small"
+                variant="contained"
+                color="success"
+                startIcon={<CheckCircleIcon />}
+                onClick={() => openPassDialog(insp)}
+              >
+                ผ่าน
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                color="error"
+                startIcon={<CancelIcon />}
+                onClick={() => openFailDialog(insp)}
+              >
+                ไม่ผ่าน
+              </Button>
+            </CardActions>
+          </Card>
+        );
+      })}
 
       {/* Pass dialog */}
       <Dialog open={Boolean(passTarget)} onClose={() => setPassTarget(null)} maxWidth="xs" fullWidth>
@@ -335,6 +429,21 @@ const SetupInspectionTab = () => {
       <Dialog open={Boolean(failTarget)} onClose={() => setFailTarget(null)} maxWidth="sm" fullWidth>
         <DialogTitle>เหตุผลที่ไม่ผ่าน — {failTarget?.machineName || ''}</DialogTitle>
         <DialogContent>
+          {rejectReasons.length > 0 && (
+            <FormControl fullWidth size="small" sx={{ mb: 2 }}>
+              <InputLabel>หมวดหมู่เหตุผลหลัก</InputLabel>
+              <Select
+                value={rejectReasonCategory}
+                label="หมวดหมู่เหตุผลหลัก"
+                onChange={(e) => setRejectReasonCategory(e.target.value)}
+              >
+                <MenuItem value=""><em>— ไม่ระบุหมวดหมู่ —</em></MenuItem>
+                {rejectReasons.map(r => (
+                  <MenuItem key={r.code} value={r.code}>{r.nameTh}</MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+          )}
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
             เลือกเหตุผลที่พบ (เลือกได้หลายข้อ):
           </Typography>

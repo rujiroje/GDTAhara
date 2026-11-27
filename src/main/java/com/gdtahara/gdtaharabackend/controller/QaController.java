@@ -8,6 +8,7 @@ import com.gdtahara.gdtaharabackend.dto.NgLogRequestDto;
 import com.gdtahara.gdtaharabackend.dto.ProductionReportSimpleViewDto;
 import com.gdtahara.gdtaharabackend.dto.SetupQaInspectionDto;
 import com.gdtahara.gdtaharabackend.model.NgType;
+import com.gdtahara.gdtaharabackend.model.QaRejectReasonMaster;
 import com.gdtahara.gdtaharabackend.service.QaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,11 +104,19 @@ public class QaController {
 
     @GetMapping("/setup-inspections")
     public ResponseEntity<List<SetupQaInspectionDto>> getSetupInspections(
-            @RequestParam(defaultValue = "PENDING") String status) {
-        if ("PENDING".equals(status)) {
-            return ResponseEntity.ok(qaService.getPendingInspections());
-        }
-        return ResponseEntity.ok(List.of());
+            @RequestParam(defaultValue = "ACTIVE") String status) {
+        return switch (status) {
+            case "PENDING"  -> ResponseEntity.ok(qaService.getPendingInspections());
+            case "ACTIVE"   -> ResponseEntity.ok(qaService.getActiveInspections());
+            default         -> ResponseEntity.ok(qaService.getActiveInspections());
+        };
+    }
+
+    @PostMapping("/setup-inspections/{id}/accept")
+    public ResponseEntity<SetupQaInspectionDto> acceptSetupInspection(
+            @PathVariable Long id,
+            Principal principal) {
+        return ResponseEntity.ok(qaService.acceptInspection(id, principal.getName()));
     }
 
     @PutMapping("/setup-inspections/{id}/respond")
@@ -119,6 +128,14 @@ public class QaController {
         @SuppressWarnings("unchecked")
         List<String> failReasons = (List<String>) body.getOrDefault("failReasons", List.of());
         String notes = (String) body.getOrDefault("notes", "");
-        return ResponseEntity.ok(qaService.respondInspection(id, pass, failReasons, notes, principal.getName()));
+        String rejectReasonCategory = (String) body.getOrDefault("rejectReasonCategory", null);
+        return ResponseEntity.ok(qaService.respondInspection(id, pass, failReasons, notes, rejectReasonCategory, principal.getName()));
+    }
+
+    @GetMapping("/reject-reasons")
+    @PreAuthorize("hasAnyRole('QA','DataAdmin','Technician','Production Control','Shift Leader')")
+    public ResponseEntity<List<QaRejectReasonMaster>> getRejectReasons(
+            @RequestParam(required = false) String category) {
+        return ResponseEntity.ok(qaService.getRejectReasons(category));
     }
 }

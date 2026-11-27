@@ -11,5 +11,6 @@ import java.util.Optional;
 public interface SetupQaInspectionRepository extends JpaRepository<SetupQaInspection, Long> {
     List<SetupQaInspection> findByJobIdOrderByRequestedAtDesc(Long jobId);
     List<SetupQaInspection> findByStatusOrderByRequestedAtAsc(String status);
+    List<SetupQaInspection> findByStatusInOrderByRequestedAtAsc(List<String> statuses);
     Optional<SetupQaInspection> findTopByJobIdOrderByRequestedAtDesc(Long jobId);
 }

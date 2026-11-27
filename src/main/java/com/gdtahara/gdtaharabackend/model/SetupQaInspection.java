@@ -23,10 +23,13 @@ public class SetupQaInspection {
     private Long timeLogId;
 
     @Column(nullable = false, length = 20)
-    private String status = "PENDING"; // PENDING | PASS | FAIL
+    private String status = "PENDING"; // PENDING | ACCEPTED | PASS | FAIL
 
     @Column(name = "fail_reasons", columnDefinition = "NVARCHAR(MAX)")
     private String failReasons; // JSON array e.g. ["Appearance","Dimension"]
+
+    @Column(name = "reject_reason_category", length = 50)
+    private String rejectReasonCategory; // FK to qa_reject_reason_master.code
 
     @Column(length = 1000)
     private String notes;
@@ -34,9 +37,18 @@ public class SetupQaInspection {
     @Column(name = "requested_at", nullable = false)
     private LocalDateTime requestedAt = LocalDateTime.now();
 
+    @Column(name = "accepted_at")
+    private LocalDateTime acceptedAt;
+
+    @Column(name = "accepted_by_username", length = 100)
+    private String acceptedByUsername;
+
     @Column(name = "responded_at")
     private LocalDateTime respondedAt;
 
     @Column(name = "responded_by")
     private Long respondedBy;
+
+    @Column(name = "duration_seconds")
+    private Integer durationSeconds;
 }

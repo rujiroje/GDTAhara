@@ -8,6 +8,8 @@ import com.gdtahara.gdtaharabackend.dto.ProductionReportSimpleViewDto;
 import com.gdtahara.gdtaharabackend.dto.SetupQaInspectionDto;
 import com.gdtahara.gdtaharabackend.model.*;
 import com.gdtahara.gdtaharabackend.repository.*;
+
+import java.time.temporal.ChronoUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +38,7 @@ public class QaService {
     @Autowired private SetupQaInspectionRepository qaInspRepo;
     @Autowired private MachineSetupJobRepository jobRepo;
     @Autowired private SetupTimeLogRepository setupTimeLogRepo;
+    @Autowired private QaRejectReasonRepository rejectReasonRepo;
 
     @Transactional(readOnly = true)
     public List<ProductionReportSimpleViewDto> getActiveReportsForQa() {
@@ -164,6 +167,37 @@ public class QaService {
     }
 
     @Transactional(readOnly = true)
+    public List<SetupQaInspectionDto> getActiveInspections() {
+        return qaInspRepo.findByStatusInOrderByRequestedAtAsc(List.of("PENDING", "ACCEPTED")).stream()
+                .map(e -> SetupQaInspectionDto.from(e, jobRepo.findById(e.getJobId()).orElse(null)))
+                .toList();
+    }
+
+    @Transactional
+    public SetupQaInspectionDto acceptInspection(Long inspId, String username) {
+        SetupQaInspection insp = qaInspRepo.findById(inspId)
+                .orElseThrow(() -> new jakarta.persistence.EntityNotFoundException("ไม่พบ QA Inspection: " + inspId));
+        if (!"PENDING".equals(insp.getStatus())) {
+            throw new IllegalStateException("รายการนี้ไม่ได้อยู่ในสถานะ PENDING (ปัจจุบัน: " + insp.getStatus() + ")");
+        }
+        insp.setStatus("ACCEPTED");
+        insp.setAcceptedAt(LocalDateTime.now());
+        insp.setAcceptedByUsername(username);
+        SetupQaInspection saved = qaInspRepo.save(insp);
+        logger.info("QA {} accepted inspection {} for job {}", username, inspId, insp.getJobId());
+        MachineSetupJob job = jobRepo.findById(saved.getJobId()).orElse(null);
+        return SetupQaInspectionDto.from(saved, job);
+    }
+
+    @Transactional(readOnly = true)
+    public List<QaRejectReasonMaster> getRejectReasons(String category) {
+        if (category != null && !category.isBlank()) {
+            return rejectReasonRepo.findByCategoryAndIsActiveTrueOrderBySortOrderAsc(category);
+        }
+        return rejectReasonRepo.findByIsActiveTrueOrderBySortOrderAsc();
+    }
+
+    @Transactional(readOnly = true)
     public Optional<SetupQaInspectionDto> getLatestInspectionForJob(Long jobId) {
         return qaInspRepo.findTopByJobIdOrderByRequestedAtDesc(jobId)
                 .map(e -> SetupQaInspectionDto.from(e, jobRepo.findById(jobId).orElse(null)));
@@ -178,16 +212,24 @@ public class QaService {
     }
 
     @Transactional
-    public SetupQaInspectionDto respondInspection(Long inspId, boolean pass, List<String> failReasons, String notes, String username) {
+    public SetupQaInspectionDto respondInspection(Long inspId, boolean pass, List<String> failReasons, String notes,
+                                                   String rejectReasonCategory, String username) {
         SetupQaInspection insp = qaInspRepo.findById(inspId)
                 .orElseThrow(() -> new jakarta.persistence.EntityNotFoundException("ไม่พบ QA Inspection: " + inspId));
+        LocalDateTime now = LocalDateTime.now();
         insp.setStatus(pass ? "PASS" : "FAIL");
-        insp.setRespondedAt(LocalDateTime.now());
+        insp.setRespondedAt(now);
+        // Calculate duration from acceptedAt (or requestedAt as fallback)
+        LocalDateTime start = insp.getAcceptedAt() != null ? insp.getAcceptedAt() : insp.getRequestedAt();
+        insp.setDurationSeconds((int) ChronoUnit.SECONDS.between(start, now));
         userRepository.findByUsername(username).ifPresent(u -> insp.setRespondedBy(u.getId()));
         if (!pass && failReasons != null && !failReasons.isEmpty()) {
             try {
                 insp.setFailReasons(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(failReasons));
             } catch (Exception ignored) {}
+        }
+        if (rejectReasonCategory != null && !rejectReasonCategory.isBlank()) {
+            insp.setRejectReasonCategory(rejectReasonCategory);
         }
         if (notes != null) insp.setNotes(notes);
         SetupQaInspection saved = qaInspRepo.save(insp);
@@ -196,11 +238,11 @@ public class QaService {
         if (saved.getTimeLogId() != null) {
             setupTimeLogRepo.findById(saved.getTimeLogId()).ifPresent(log -> {
                 if (log.getEndTime() == null) {
-                    LocalDateTime now = LocalDateTime.now();
-                    log.setEndTime(now);
-                    long minutes = java.time.temporal.ChronoUnit.MINUTES.between(log.getStartTime(), now);
+                    LocalDateTime endNow = LocalDateTime.now();
+                    log.setEndTime(endNow);
+                    long minutes = java.time.temporal.ChronoUnit.MINUTES.between(log.getStartTime(), endNow);
                     log.setDurationMin((int) Math.max(1, minutes));
-                    log.setUpdatedAt(now);
+                    log.setUpdatedAt(endNow);
                     setupTimeLogRepo.save(log);
                     logger.info("Auto-ended Activity Q log {} for job {} after QA responded {}",
                             log.getId(), saved.getJobId(), saved.getStatus());
