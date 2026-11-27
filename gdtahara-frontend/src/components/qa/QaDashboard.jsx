@@ -16,10 +16,6 @@ import {
   DialogTitle,
   FormControlLabel,
   IconButton,
-  MenuItem,
-  Select,
-  FormControl,
-  InputLabel,
   Snackbar,
   Tab,
   Tabs,
@@ -34,7 +30,6 @@ import {
   acceptSetupQaInspection,
   respondSetupQaInspection,
   uploadSetupJobPhoto,
-  getQaRejectReasons,
 } from '../../api/phase1Api';
 import MachineSelectGrid from '../common/MachineSelectGrid';
 
@@ -132,17 +127,9 @@ const SetupInspectionTab = () => {
   // Fail dialog state
   const [failTarget, setFailTarget] = useState(null);
   const [selectedReasons, setSelectedReasons] = useState([]);
-  const [rejectReasonCategory, setRejectReasonCategory] = useState('');
   const [failNotes, setFailNotes] = useState('');
   const [failPhotos, setFailPhotos] = useState([]);
   const [submitting, setSubmitting] = useState(false);
-
-  // Reject reason master
-  const [rejectReasons, setRejectReasons] = useState([]);
-
-  useEffect(() => {
-    getQaRejectReasons('SETUP_QUALITY').then(setRejectReasons).catch(() => {});
-  }, []);
 
   const loadInspections = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -222,7 +209,6 @@ const SetupInspectionTab = () => {
   const openFailDialog = (insp) => {
     setFailTarget(insp);
     setSelectedReasons([]);
-    setRejectReasonCategory('');
     setFailNotes('');
     setFailPhotos([]);
   };
@@ -249,7 +235,7 @@ const SetupInspectionTab = () => {
     }
     setSubmitting(true);
     try {
-      await respondSetupQaInspection(failTarget.id, false, selectedReasons, failNotes, rejectReasonCategory || null);
+      await respondSetupQaInspection(failTarget.id, false, selectedReasons, failNotes, null);
       for (const p of failPhotos) {
         await uploadSetupJobPhoto(failTarget.jobId, p.file, null, failTarget.id);
       }
@@ -429,21 +415,6 @@ const SetupInspectionTab = () => {
       <Dialog open={Boolean(failTarget)} onClose={() => setFailTarget(null)} maxWidth="sm" fullWidth>
         <DialogTitle>เหตุผลที่ไม่ผ่าน — {failTarget?.machineName || ''}</DialogTitle>
         <DialogContent>
-          {rejectReasons.length > 0 && (
-            <FormControl fullWidth size="small" sx={{ mb: 2 }}>
-              <InputLabel>หมวดหมู่เหตุผลหลัก</InputLabel>
-              <Select
-                value={rejectReasonCategory}
-                label="หมวดหมู่เหตุผลหลัก"
-                onChange={(e) => setRejectReasonCategory(e.target.value)}
-              >
-                <MenuItem value=""><em>— ไม่ระบุหมวดหมู่ —</em></MenuItem>
-                {rejectReasons.map(r => (
-                  <MenuItem key={r.code} value={r.code}>{r.nameTh}</MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          )}
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
             เลือกเหตุผลที่พบ (เลือกได้หลายข้อ):
           </Typography>
