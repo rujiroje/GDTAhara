@@ -133,7 +133,7 @@ class MachineSetupJobControllerIT {
     @Test
     @WithMockUser(roles = {"Technician"}, username = "tech01")
     void startSetup_technicianRole_returns200() throws Exception {
-        when(machineSetupJobService.startSetup(eq(1L), eq("tech01")))
+        when(machineSetupJobService.startSetup(eq(1L), eq("tech01"), any()))
                 .thenReturn(stubJob(1L, "IN_PROGRESS"));
 
         mockMvc.perform(put("/api/setup-jobs/1/start"))

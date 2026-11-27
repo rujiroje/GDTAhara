@@ -60,6 +60,9 @@ public class MachineSetupJob {
     @Column(name = "mold_changed", nullable = false)
     private Boolean moldChanged;
 
+    @Column(name = "planned_mold_code", length = 100)
+    private String plannedMoldCode;
+
     @Column(name = "mold_code_from", length = 50)
     private String moldCodeFrom;
 

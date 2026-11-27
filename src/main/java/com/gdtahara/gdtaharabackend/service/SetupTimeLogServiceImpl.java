@@ -119,6 +119,18 @@ public class SetupTimeLogServiceImpl implements SetupTimeLogService {
     }
 
     @Override
+    @Transactional
+    public SetupTimeLogDto updateDescription(Long jobId, Long logId, String description, String username) {
+        SetupTimeLog log = logRepo.findById(logId)
+                .orElseThrow(() -> new EntityNotFoundException("ไม่พบ Time Log: " + logId));
+        if (!log.getSetupJob().getId().equals(jobId))
+            throw new IllegalArgumentException("Log นี้ไม่ใช่ของ Job นี้");
+        log.setDescription(description);
+        userRepo.findByUsername(username).ifPresent(log::setUpdatedBy);
+        return SetupTimeLogDto.from(logRepo.save(log));
+    }
+
+    @Override
     public boolean hasRunningLogs(Long jobId) {
         return logRepo.existsRunningByJobId(jobId);
     }

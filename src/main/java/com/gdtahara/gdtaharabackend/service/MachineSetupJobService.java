@@ -121,7 +121,7 @@ public class MachineSetupJobService {
     }
 
     @Transactional
-    public MachineSetupJob startSetup(Long jobId, String username) {
+    public MachineSetupJob startSetup(Long jobId, String username, String plannedMoldCode) {
         logger.info("Starting setup job {} by {}", jobId, username);
 
         MachineSetupJob job = machineSetupJobRepository.findById(jobId)
@@ -134,13 +134,17 @@ public class MachineSetupJobService {
 
         job.setStatus("IN_PROGRESS");
         job.setStartedAt(LocalDateTime.now());
+        if (plannedMoldCode != null && !plannedMoldCode.isBlank()) {
+            job.setPlannedMoldCode(plannedMoldCode);
+        }
 
         MachineSetupJob saved = machineSetupJobRepository.save(job);
         auditLogService.log("UPDATE", "MachineSetupJob", jobId,
                 Map.of("status", "PENDING"),
-                Map.of("status", "IN_PROGRESS", "updatedBy", username));
+                Map.of("status", "IN_PROGRESS", "updatedBy", username,
+                       "plannedMoldCode", plannedMoldCode != null ? plannedMoldCode : ""));
 
-        logger.info("Setup job {} started by {}", jobId, username);
+        logger.info("Setup job {} started by {} with mold {}", jobId, username, plannedMoldCode);
         return saved;
     }
 
@@ -304,8 +308,18 @@ public class MachineSetupJobService {
         MachineSetupJob job = machineSetupJobRepository.findById(jobId)
                 .orElseThrow(() -> new EntityNotFoundException("MachineSetupJob not found: " + jobId));
         if (job.getMachine() == null) return Optional.empty();
-        return machineCurrentMoldRepository.findByMachineId(job.getMachine().getId())
-                .map(mcm -> mcm.getMold());
+        try {
+            return machineCurrentMoldRepository.findByMachineId(job.getMachine().getId())
+                    .map(mcm -> {
+                        MoldMaster m = mcm.getMold();
+                        if (m == null) return null;
+                        m.getMoldCode(); // force proxy init while session is open
+                        return m;
+                    });
+        } catch (Exception e) {
+            logger.warn("Could not load current mold for machine {}: {}", job.getMachine().getId(), e.getMessage());
+            return Optional.empty();
+        }
     }
 
     @Transactional(readOnly = true)

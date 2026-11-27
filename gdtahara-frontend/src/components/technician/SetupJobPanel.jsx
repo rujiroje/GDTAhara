@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Alert,
   Box,
@@ -12,7 +12,11 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  FormControl,
   IconButton,
+  InputLabel,
+  MenuItem,
+  Select,
   Snackbar,
   Stack,
   TextField,
@@ -26,7 +30,7 @@ import SkipNextIcon from '@mui/icons-material/SkipNext';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import { useAuth } from '../../App';
-import { getPendingSetupJobs, skipSetup, startSetup } from '../../api/phase1Api';
+import { getPendingSetupJobs, getMoldsForSetup, skipSetup, startSetup, getSetupQaInspectionForJob } from '../../api/phase1Api';
 import SetupTimeLogDialog from './SetupTimeLogDialog';
 
 const STATUS_COLOR = {
@@ -54,14 +58,25 @@ const SetupJobPanel = () => {
   // TimeLog dialog (replaces old checklist dialog)
   const [timeLogJob, setTimeLogJob] = useState(null);
 
+  // Mold selection dialog (shown BEFORE starting setup)
+  const [moldSelectJob, setMoldSelectJob] = useState(null);
+  const [availableMoldsForStart, setAvailableMoldsForStart] = useState([]);
+  const [selectedStartMold, setSelectedStartMold] = useState('');
+  const [loadingMoldsForStart, setLoadingMoldsForStart] = useState(false);
+  const [starting, setStarting] = useState(false);
+
   // Skip dialog
   const [skipJob, setSkipJob] = useState(null);
   const [skipReason, setSkipReason] = useState('');
   const [skipping, setSkipping] = useState(false);
 
-  const [snack, setSnack] = useState({ open: false, message: '', severity: 'success' });
-  const showSnack = (message, severity = 'success') =>
-    setSnack({ open: true, message, severity });
+  const [snack, setSnack] = useState({ open: false, message: '', severity: 'success', duration: 4000 });
+  const showSnack = (message, severity = 'success', duration = 4000) =>
+    setSnack({ open: true, message, severity, duration });
+
+  // ── Background QA polling refs ─────────────────────────────────────────────
+  const timeLogJobRef = useRef(null);        // tracks currently-open dialog job
+  const prevQaStatusMapRef = useRef({});     // jobId → last-seen QA status
 
   const loadJobs = useCallback(async () => {
     if (!userId) return;
@@ -69,7 +84,22 @@ const SetupJobPanel = () => {
     setLoadError('');
     try {
       const data = await getPendingSetupJobs(userId);
-      setJobs(Array.isArray(data) ? data : []);
+      const jobList = Array.isArray(data) ? data : [];
+      setJobs(jobList);
+      // Initialise QA baseline for IN_PROGRESS jobs (new ones only)
+      const ipJobs = jobList.filter(j => j.status === 'IN_PROGRESS');
+      // Remove stale entries
+      Object.keys(prevQaStatusMapRef.current).forEach(id => {
+        if (!ipJobs.some(j => String(j.id) === id)) delete prevQaStatusMapRef.current[id];
+      });
+      // Fetch baseline for jobs not yet tracked
+      ipJobs
+        .filter(job => prevQaStatusMapRef.current[job.id] === undefined)
+        .forEach(job => {
+          getSetupQaInspectionForJob(job.id).then(insp => {
+            if (insp?.status) prevQaStatusMapRef.current[job.id] = insp.status;
+          }).catch(() => {});
+        });
     } catch (err) {
       setLoadError(`โหลดงาน Setup ไม่สำเร็จ: ${err?.response?.data?.message || err.message}`);
     } finally {
@@ -79,14 +109,78 @@ const SetupJobPanel = () => {
 
   useEffect(() => { loadJobs(); }, [loadJobs]);
 
+  // Keep ref in sync so the polling closure always sees the current dialog job
+  useEffect(() => { timeLogJobRef.current = timeLogJob; }, [timeLogJob]);
+
+  // Re-initialise QA baseline when dialog closes (TC may have requested QA inside)
+  const reinitQaBaselineForJob = useCallback((jobId) => {
+    if (!jobId) return;
+    getSetupQaInspectionForJob(jobId).then(insp => {
+      if (insp?.status) prevQaStatusMapRef.current[jobId] = insp.status;
+    }).catch(() => {});
+  }, []);
+
+  // Background QA polling — fires every 15s while there are PENDING inspections
+  useEffect(() => {
+    const inProgressJobs = jobs.filter(j => j.status === 'IN_PROGRESS');
+    if (!inProgressJobs.length) return;
+    const interval = setInterval(async () => {
+      for (const job of inProgressJobs) {
+        if (timeLogJobRef.current?.id === job.id) continue; // dialog handles this job
+        if (prevQaStatusMapRef.current[job.id] !== 'PENDING') continue;
+        try {
+          const insp = await getSetupQaInspectionForJob(job.id);
+          if (!insp || insp.status === 'PENDING') continue;
+          // Status changed PENDING → PASS/FAIL
+          prevQaStatusMapRef.current[job.id] = insp.status;
+          const machineName = job.machineName || `Machine ${job.machineId}`;
+          if (insp.status === 'PASS') {
+            showSnack(`✅ QA ผ่านแล้ว — ${machineName}`, 'success', 8000);
+          } else {
+            const reasons = Array.isArray(insp.failReasons) ? insp.failReasons.join(', ') : '';
+            showSnack(`❌ QA ไม่ผ่าน — ${machineName}${reasons ? ': ' + reasons : ''}`, 'error', 8000);
+          }
+        } catch { /* ignore */ }
+      }
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [jobs]);
+
   const openTimeLog = useCallback((job) => setTimeLogJob(job), []);
 
-  const handleStart = async (job) => {
+  const openMoldSelect = async (job) => {
+    setMoldSelectJob(job);
+    setSelectedStartMold('');
+    setLoadingMoldsForStart(true);
     try {
-      await startSetup(job.id);
-      openTimeLog({ ...job, status: 'IN_PROGRESS' });
+      let molds = await getMoldsForSetup(job.machineType, job.toProductId);
+      if (!Array.isArray(molds) || molds.length === 0) {
+        molds = await getMoldsForSetup(job.machineType, null);
+      }
+      if (!Array.isArray(molds) || molds.length === 0) {
+        molds = await getMoldsForSetup(null, null);
+      }
+      setAvailableMoldsForStart(Array.isArray(molds) ? molds : []);
+    } catch {
+      setAvailableMoldsForStart([]);
+    } finally {
+      setLoadingMoldsForStart(false);
+    }
+  };
+
+  const handleConfirmStart = async () => {
+    if (!selectedStartMold) return;
+    setStarting(true);
+    try {
+      const updatedJob = await startSetup(moldSelectJob.id, selectedStartMold);
+      const jobForTimelog = { ...moldSelectJob, status: 'IN_PROGRESS', plannedMoldCode: selectedStartMold, ...updatedJob };
+      setMoldSelectJob(null);
+      loadJobs();
+      openTimeLog(jobForTimelog);
     } catch (err) {
       showSnack(`เริ่ม Setup ไม่สำเร็จ: ${err?.response?.data?.message || err.message}`, 'error');
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -169,7 +263,7 @@ const SetupJobPanel = () => {
               variant="contained"
               size="small"
               startIcon={<BuildIcon />}
-              onClick={() => handleStart(job)}
+              onClick={() => openMoldSelect(job)}
             >
               เริ่ม Setup
             </Button>
@@ -304,13 +398,81 @@ const SetupJobPanel = () => {
       <SetupTimeLogDialog
         job={timeLogJob}
         open={Boolean(timeLogJob)}
-        onClose={() => setTimeLogJob(null)}
+        onClose={() => {
+          reinitQaBaselineForJob(timeLogJob?.id);
+          setTimeLogJob(null);
+        }}
         onCompleted={() => {
           showSnack('Setup เสร็จสิ้น — ระบบบันทึก Downtime Event เพื่อคำนวณ OEE แล้ว');
           setTimeLogJob(null);
           loadJobs();
         }}
       />
+
+      {/* ── Mold Selection Dialog (before starting setup) ───────────────────── */}
+      <Dialog
+        open={Boolean(moldSelectJob)}
+        onClose={() => !starting && setMoldSelectJob(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>เลือก Mold สำหรับ Setup</DialogTitle>
+        <DialogContent>
+          <Box sx={{ pt: 1 }}>
+            {moldSelectJob && (
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                เครื่อง: <strong>{moldSelectJob.machineCode}</strong>
+                {' · '}เปลี่ยนเป็น: <strong>{moldSelectJob.toProductCode}</strong>
+              </Typography>
+            )}
+            {loadingMoldsForStart ? (
+              <Box sx={{ display: 'flex', justifyContent: 'center', py: 2 }}>
+                <CircularProgress size={24} />
+              </Box>
+            ) : availableMoldsForStart.length === 0 ? (
+              <Alert severity="warning">
+                ไม่พบ Mold ที่ใช้ได้สำหรับสินค้านี้ — กรุณาเพิ่ม Mold ในหน้า Admin ก่อน
+              </Alert>
+            ) : (
+              <FormControl fullWidth required>
+                <InputLabel>เลือก Mold *</InputLabel>
+                <Select
+                  value={selectedStartMold}
+                  label="เลือก Mold *"
+                  onChange={e => setSelectedStartMold(e.target.value)}
+                >
+                  {availableMoldsForStart.map(m => (
+                    <MenuItem key={m.moldCode} value={m.moldCode}>
+                      <Box>
+                        <Typography variant="body2" fontWeight={600}>{m.moldCode}</Typography>
+                        {m.moldName && m.moldName !== m.moldCode && (
+                          <Typography variant="caption" color="text.secondary">{m.moldName}</Typography>
+                        )}
+                        {m.workCavityNo && (
+                          <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>
+                            · Cavity: {m.workCavityNo}
+                          </Typography>
+                        )}
+                      </Box>
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            )}
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setMoldSelectJob(null)} disabled={starting}>ยกเลิก</Button>
+          <Button
+            variant="contained"
+            onClick={handleConfirmStart}
+            disabled={!selectedStartMold || starting || availableMoldsForStart.length === 0}
+            startIcon={starting ? <CircularProgress size={16} color="inherit" /> : <BuildIcon />}
+          >
+            {starting ? 'กำลังเริ่ม...' : 'ยืนยันและเริ่ม Setup'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* ── Skip Dialog ─────────────────────────────────────────────────────── */}
       <Dialog
@@ -352,7 +514,7 @@ const SetupJobPanel = () => {
       {/* ── Snackbar ────────────────────────────────────────────────────────── */}
       <Snackbar
         open={snack.open}
-        autoHideDuration={4000}
+        autoHideDuration={snack.duration}
         onClose={() => setSnack((s) => ({ ...s, open: false }))}
         anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
       >

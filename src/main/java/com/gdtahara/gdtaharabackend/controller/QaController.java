@@ -6,6 +6,7 @@ package com.gdtahara.gdtaharabackend.controller;
 
 import com.gdtahara.gdtaharabackend.dto.NgLogRequestDto;
 import com.gdtahara.gdtaharabackend.dto.ProductionReportSimpleViewDto;
+import com.gdtahara.gdtaharabackend.dto.SetupQaInspectionDto;
 import com.gdtahara.gdtaharabackend.model.NgType;
 import com.gdtahara.gdtaharabackend.service.QaService;
 import org.slf4j.Logger;
@@ -96,5 +97,28 @@ public class QaController {
             logger.error("Error recording QA NG log for report {}: {}", reportId, e.getMessage(), e);
             return ResponseEntity.badRequest().body(e.getMessage());
         }
+    }
+
+    // ── Setup QA Inspection ───────────────────────────────────────────────────
+
+    @GetMapping("/setup-inspections")
+    public ResponseEntity<List<SetupQaInspectionDto>> getSetupInspections(
+            @RequestParam(defaultValue = "PENDING") String status) {
+        if ("PENDING".equals(status)) {
+            return ResponseEntity.ok(qaService.getPendingInspections());
+        }
+        return ResponseEntity.ok(List.of());
+    }
+
+    @PutMapping("/setup-inspections/{id}/respond")
+    public ResponseEntity<SetupQaInspectionDto> respondSetupInspection(
+            @PathVariable Long id,
+            @RequestBody Map<String, Object> body,
+            Principal principal) {
+        boolean pass = Boolean.TRUE.equals(body.get("pass"));
+        @SuppressWarnings("unchecked")
+        List<String> failReasons = (List<String>) body.getOrDefault("failReasons", List.of());
+        String notes = (String) body.getOrDefault("notes", "");
+        return ResponseEntity.ok(qaService.respondInspection(id, pass, failReasons, notes, principal.getName()));
     }
 }

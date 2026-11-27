@@ -112,9 +112,10 @@ export const assignSetupJob = async (id, technicianUserId) => {
   return response.data;
 };
 
-/** Mark a setup job as started (records startedAt + duration clock). */
-export const startSetup = async (id) => {
-  const response = await axiosInstance.put(`/setup-jobs/${id}/start`);
+/** Mark a setup job as started, recording the planned mold code. */
+export const startSetup = async (id, moldCode) => {
+  const params = moldCode ? { moldCode } : {};
+  const response = await axiosInstance.put(`/setup-jobs/${id}/start`, null, { params });
   return response.data;
 };
 
@@ -286,6 +287,11 @@ export const endAllTimeLogs = async (jobId) => {
   return response.data;
 };
 
+export const updateTimeLogDescription = async (jobId, logId, description) => {
+  const response = await axiosInstance.patch(`/setup-jobs/${jobId}/time-logs/${logId}`, { description });
+  return response.data;
+};
+
 // ── Mold ──────────────────────────────────────────────────────────
 
 /** Active molds filtered by productId (strict 1:1), falling back to machineType. */
@@ -294,6 +300,73 @@ export const getMoldsForSetup = async (machineType, productId) => {
   if (productId) params.productId = productId;
   else if (machineType) params.machineType = machineType;
   const response = await axiosInstance.get('/setup-jobs/molds', { params });
+  return response.data;
+};
+
+/** List all photos uploaded for a setup job. Returns [{id, filename, url, uploadedBy, uploadedAt}]. */
+export const getSetupJobPhotos = async (jobId) => {
+  const response = await axiosInstance.get(`/setup-jobs/${jobId}/photos`);
+  return response.data;
+};
+
+/** Upload a photo for a setup job, optionally linked to a time-log or QA inspection. */
+export const uploadSetupJobPhoto = async (jobId, file, timeLogId = null, qaInspectionId = null) => {
+  const form = new FormData();
+  form.append('file', file);
+  const params = {};
+  if (timeLogId) params.timeLogId = timeLogId;
+  if (qaInspectionId) params.qaInspectionId = qaInspectionId;
+  const response = await axiosInstance.post(`/setup-jobs/${jobId}/photos`, form, { params });
+  return response.data;
+};
+
+/** Delete a photo from a setup job. */
+export const deleteSetupJobPhoto = async (jobId, photoId) => {
+  await axiosInstance.delete(`/setup-jobs/${jobId}/photos/${photoId}`);
+};
+
+// ── Setup QA Inspection ────────────────────────────────────────────────────
+
+/** Create or return existing PENDING QA inspection for a setup job. */
+export const requestSetupQaInspection = async (jobId, timeLogId = null) => {
+  const params = timeLogId ? { timeLogId } : {};
+  const response = await axiosInstance.post(`/setup-jobs/${jobId}/qa-request`, null, { params });
+  return response.data;
+};
+
+/** Get ALL QA inspections for a job, keyed by timeLogId. Returns {} if none. */
+export const getAllSetupQaInspectionsForJob = async (jobId) => {
+  try {
+    const response = await axiosInstance.get(`/setup-jobs/${jobId}/qa-inspections`);
+    const map = {};
+    (response.data || []).forEach(insp => { if (insp.timeLogId) map[insp.timeLogId] = insp; });
+    return map;
+  } catch {
+    return {};
+  }
+};
+
+/** Get latest QA inspection record for a job. Returns null if none. */
+export const getSetupQaInspectionForJob = async (jobId) => {
+  try {
+    const response = await axiosInstance.get(`/setup-jobs/${jobId}/qa-inspection`);
+    return response.status === 204 ? null : response.data;
+  } catch {
+    return null;
+  }
+};
+
+/** List setup QA inspections by status (default PENDING). QA role only. */
+export const getSetupQaInspections = async (status = 'PENDING') => {
+  const response = await axiosInstance.get('/qa/setup-inspections', { params: { status } });
+  return response.data;
+};
+
+/** QA responds to a setup inspection (pass/fail). */
+export const respondSetupQaInspection = async (inspectionId, pass, failReasons, notes) => {
+  const response = await axiosInstance.put(`/qa/setup-inspections/${inspectionId}/respond`, {
+    pass, failReasons, notes,
+  });
   return response.data;
 };
 

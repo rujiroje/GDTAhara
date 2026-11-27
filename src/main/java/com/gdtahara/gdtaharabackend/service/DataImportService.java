@@ -212,6 +212,7 @@ public class DataImportService {
 
         int created = 0, updated = 0;
         List<String> errors = new ArrayList<>();
+        Set<String> missingProductCodes = new java.util.LinkedHashSet<>();
 
         try (CSVReader reader = new CSVReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
             reader.readNext(); // skip header
@@ -238,7 +239,7 @@ public class DataImportService {
                     if (!productCode.isEmpty()) {
                         productId = productIdByCode.get(productCode);
                         if (productId == null) {
-                            errors.add("Row " + row + ": productCode '" + productCode + "' ไม่พบ — product_id จะเป็น null");
+                            missingProductCodes.add(productCode);
                         }
                     }
 
@@ -283,9 +284,11 @@ public class DataImportService {
         result.put("imported", created);
         result.put("updated", updated);
         result.put("errors", errors);
-        result.put("message", String.format("นำเข้า %d รายการใหม่, อัปเดต %d รายการ%s",
+        result.put("missingProductCodes", new ArrayList<>(missingProductCodes));
+        result.put("message", String.format("นำเข้า %d รายการใหม่, อัปเดต %d รายการ%s%s",
                 created, updated,
-                errors.isEmpty() ? "" : String.format(", พบ %d ข้อผิดพลาด (ดูรายละเอียดใน errors)", errors.size())));
+                errors.isEmpty() ? "" : String.format(", พบ %d ข้อผิดพลาด", errors.size()),
+                missingProductCodes.isEmpty() ? "" : String.format(", ไม่พบ Product %d รายการ", missingProductCodes.size())));
         return result;
     }
 

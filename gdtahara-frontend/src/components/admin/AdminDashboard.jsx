@@ -2,16 +2,7 @@
 // File: src/components/admin/AdminDashboard.jsx (ไฟล์ใหม่-ฉบับเต็ม)
 // =================================================================
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-
-// --- API Service (จำลองการตั้งค่า) ---
-const API_URL = `${import.meta.env.BASE_URL}api`;
-const api = axios.create({ baseURL: API_URL });
-api.interceptors.request.use(config => {
-    const token = localStorage.getItem('token');
-    if (token) { config.headers.Authorization = `Bearer ${token}`; }
-    return config;
-}, error => Promise.reject(error));
+import api from '../../api/axios';
 
 
 // --- Shared Components ---
@@ -340,20 +331,28 @@ const ImportData = () => {
     );
 };
 
-// --- Mold Master Panel (Import / Export / Table) ---
+// --- Mold Master Panel (Import / Export / Table / Edit) ---
 const MoldMasterPanel = () => {
     const [molds, setMolds] = useState([]);
+    const [products, setProducts] = useState([]);
     const [file, setFile] = useState(null);
     const [importing, setImporting] = useState(false);
     const [msg, setMsg] = useState('');
     const [err, setErr] = useState('');
     const [errors, setErrors] = useState([]);
+    const [editMold, setEditMold] = useState(null);
+    const [saving, setSaving] = useState(false);
+    const [editErr, setEditErr] = useState('');
+    const [missingProducts, setMissingProducts] = useState([]);
 
     const fetchMolds = () => {
         api.get('/admin/molds').then(r => setMolds(r.data)).catch(() => {});
     };
 
-    useEffect(() => { fetchMolds(); }, []);
+    useEffect(() => {
+        fetchMolds();
+        api.get('/admin/products').then(r => setProducts(r.data)).catch(() => {});
+    }, []);
 
     const downloadBlob = (res, filename) => {
         const url = URL.createObjectURL(new Blob([res.data]));
@@ -376,7 +375,7 @@ const MoldMasterPanel = () => {
 
     const handleImport = async () => {
         if (!file) return;
-        setImporting(true); setMsg(''); setErr(''); setErrors([]);
+        setImporting(true); setMsg(''); setErr(''); setErrors([]); setMissingProducts([]);
         const fd = new FormData();
         fd.append('file', file);
         try {
@@ -384,12 +383,61 @@ const MoldMasterPanel = () => {
             const d = r.data;
             setMsg(typeof d === 'string' ? d : d?.message || 'นำเข้าสำเร็จ');
             if (d?.errors?.length) setErrors(d.errors);
+            if (d?.missingProductCodes?.length) setMissingProducts(d.missingProductCodes);
             fetchMolds();
         } catch (e) {
             const d = e.response?.data;
             setErr(typeof d === 'string' ? d : d?.error || d?.message || 'เกิดข้อผิดพลาด');
         }
         setImporting(false); setFile(null);
+    };
+
+    const openEdit = (mold) => { setEditMold({ ...mold }); setEditErr(''); };
+    const handleEditChange = (field, value) => setEditMold(prev => ({ ...prev, [field]: value }));
+
+    const handleSave = async () => {
+        if (!editMold) return;
+        setSaving(true); setEditErr('');
+        const prod = products.find(p => p.productCode === editMold.productCode);
+        const dto = {
+            id: editMold.id,
+            moldCode: editMold.moldCode,
+            moldName: editMold.moldName || editMold.moldCode,
+            moldNameEn: editMold.moldNameEn || null,
+            machineType: editMold.machineType || null,
+            productId: prod ? prod.id : null,
+            productCode: editMold.productCode || null,
+            moldType: editMold.moldType || null,
+            standardCavityCount: editMold.standardCavityCount ? parseInt(editMold.standardCavityCount) : null,
+            standardCavityNo: editMold.standardCavityNo || null,
+            workCavityCount: editMold.workCavityCount ? parseInt(editMold.workCavityCount) : null,
+            workCavityNo: editMold.workCavityNo || null,
+            isActive: editMold.isActive !== false,
+            description: editMold.description || null,
+        };
+        try {
+            await api.put(`/admin/molds/${editMold.id}`, dto);
+            setEditMold(null);
+            fetchMolds();
+        } catch (e) {
+            const d = e.response?.data;
+            setEditErr(typeof d === 'string' ? d : d?.error || d?.message || 'บันทึกไม่สำเร็จ');
+        }
+        setSaving(false);
+    };
+
+    const handleToggleActive = async (mold) => {
+        const action = mold.isActive ? 'ปิดใช้งาน' : 'เปิดใช้งาน';
+        if (!window.confirm(`ยืนยัน${action} "${mold.moldCode}"?`)) return;
+        try {
+            if (mold.isActive) {
+                await api.delete(`/admin/molds/${mold.id}`);
+            } else {
+                const prod = products.find(p => p.productCode === mold.productCode);
+                await api.put(`/admin/molds/${mold.id}`, { ...mold, productId: prod ? prod.id : mold.productId, isActive: true });
+            }
+            fetchMolds();
+        } catch (e) { setErr('ดำเนินการไม่สำเร็จ'); }
     };
 
     const cols = [
@@ -415,9 +463,27 @@ const MoldMasterPanel = () => {
                 <div style={{ fontWeight: 600, marginBottom: 8 }}>📥 นำเข้าข้อมูล Mold (CSV)</div>
                 {msg && <div className="success-message" style={{ marginBottom: 8 }}>{msg}</div>}
                 {err && <div className="error-message" style={{ marginBottom: 8 }}>{err}</div>}
+                {missingProducts.length > 0 && (
+                    <div style={{ background: '#fff8e1', border: '1px solid #f9a825', borderRadius: 6,
+                                  padding: '10px 14px', marginBottom: 8, fontSize: '0.9em' }}>
+                        <div style={{ fontWeight: 600, color: '#e65100', marginBottom: 6 }}>
+                            ⚠️ Product Code {missingProducts.length} รายการไม่พบในระบบ — Mold เหล่านี้ถูกนำเข้าแล้วแต่ยังไม่ได้ผูก Product
+                        </div>
+                        <div style={{ color: '#5d4037', marginBottom: 6 }}>
+                            <strong>Product ที่ขาด:</strong>{' '}
+                            {missingProducts.map((p, i) => (
+                                <span key={i} style={{ background: '#ffcc02', borderRadius: 3, padding: '1px 6px', marginRight: 4, fontFamily: 'monospace' }}>{p}</span>
+                            ))}
+                        </div>
+                        <div style={{ color: '#5d4037' }}>
+                            <strong>ขั้นตอนถัดไป:</strong> ไปที่แท็บ <strong>"ผลิตภัณฑ์"</strong> เพื่อเพิ่ม Product เหล่านี้ก่อน
+                            แล้วกลับมา import ใหม่ หรือกด <strong>"แก้ไข"</strong> ที่ Mold แต่ละรายการเพื่อเลือก Product ที่ถูกต้อง
+                        </div>
+                    </div>
+                )}
                 {errors.length > 0 && (
                     <details style={{ marginBottom: 8, fontSize: '0.85em', color: '#a00' }}>
-                        <summary>รายละเอียดข้อผิดพลาด ({errors.length} รายการ)</summary>
+                        <summary>รายละเอียดข้อผิดพลาดอื่นๆ ({errors.length} รายการ)</summary>
                         <ul style={{ margin: '4px 0 0 20px' }}>
                             {errors.map((e, i) => <li key={i}>{e}</li>)}
                         </ul>
@@ -425,7 +491,7 @@ const MoldMasterPanel = () => {
                 )}
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     <input type="file" accept=".csv"
-                           onChange={e => { setFile(e.target.files[0]); setMsg(''); setErr(''); setErrors([]); }} />
+                           onChange={e => { setFile(e.target.files[0]); setMsg(''); setErr(''); setErrors([]); setMissingProducts([]); }} />
                     <button className="import-button" disabled={!file || importing} onClick={handleImport}>
                         {importing ? 'กำลังนำเข้า...' : 'นำเข้า'}
                     </button>
@@ -440,20 +506,111 @@ const MoldMasterPanel = () => {
             <div className="data-table-container">
                 <table className="data-table">
                     <thead>
-                        <tr>{cols.map(c => <th key={c.k}>{c.l}</th>)}</tr>
+                        <tr>
+                            {cols.map(c => <th key={c.k}>{c.l}</th>)}
+                            <th>จัดการ</th>
+                        </tr>
                     </thead>
                     <tbody>
                         {molds.length === 0
-                            ? <tr><td colSpan={cols.length} style={{ textAlign: 'center', color: '#999' }}>ไม่มีข้อมูล</td></tr>
+                            ? <tr><td colSpan={cols.length + 1} style={{ textAlign: 'center', color: '#999' }}>ไม่มีข้อมูล</td></tr>
                             : molds.map(m => (
                                 <tr key={m.id} style={{ opacity: m.isActive === false ? 0.45 : 1 }}>
                                     {cols.map(c => <td key={c.k}>{String(m[c.k] ?? '')}</td>)}
+                                    <td style={{ whiteSpace: 'nowrap' }}>
+                                        <button className="edit-button" onClick={() => openEdit(m)}>แก้ไข</button>
+                                        {' '}
+                                        <button
+                                            className={m.isActive ? 'delete-button' : 'add-button'}
+                                            style={{ fontSize: '0.8em', padding: '3px 8px' }}
+                                            onClick={() => handleToggleActive(m)}
+                                        >{m.isActive ? 'ปิด' : 'เปิด'}</button>
+                                    </td>
                                 </tr>
                             ))
                         }
                     </tbody>
                 </table>
             </div>
+
+            {/* Edit Modal */}
+            {editMold && (
+                <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setEditMold(null); }}>
+                    <div className="modal-content" style={{ maxWidth: 620, width: '95%' }}>
+                        <div className="modal-header">
+                            <h3>แก้ไข Mold: {editMold.moldCode}</h3>
+                            <button onClick={() => setEditMold(null)} className="modal-close-button">&times;</button>
+                        </div>
+                        <div className="modal-body">
+                            {editErr && <div className="error-message" style={{ marginBottom: 12 }}>{editErr}</div>}
+                            <div className="form-grid">
+                                <div className="form-group">
+                                    <label className="form-label">รหัส Mold</label>
+                                    <input className="form-input" value={editMold.moldCode || ''} disabled />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">ชื่อ (TH)</label>
+                                    <input className="form-input" value={editMold.moldName || ''} onChange={e => handleEditChange('moldName', e.target.value)} />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">ชื่อ (EN)</label>
+                                    <input className="form-input" value={editMold.moldNameEn || ''} onChange={e => handleEditChange('moldNameEn', e.target.value)} />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Machine Type</label>
+                                    <select className="form-input" value={editMold.machineType || ''} onChange={e => handleEditChange('machineType', e.target.value)}>
+                                        <option value="">-- เลือก --</option>
+                                        {['BLOW','STRETCH','COMMON'].map(t => <option key={t} value={t}>{t}</option>)}
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Product Code</label>
+                                    <select className="form-input" value={editMold.productCode || ''} onChange={e => handleEditChange('productCode', e.target.value)}>
+                                        <option value="">-- ไม่ระบุ --</option>
+                                        {products.map(p => <option key={p.id} value={p.productCode}>{p.productCode} - {p.productName}</option>)}
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Mold Type</label>
+                                    <input className="form-input" value={editMold.moldType || ''} onChange={e => handleEditChange('moldType', e.target.value)} placeholder="เช่น BLOW" />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Work Cavity Count</label>
+                                    <input className="form-input" type="number" min="1" value={editMold.workCavityCount ?? ''} onChange={e => handleEditChange('workCavityCount', e.target.value)} />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Work Cavity No.</label>
+                                    <input className="form-input" value={editMold.workCavityNo || ''} onChange={e => handleEditChange('workCavityNo', e.target.value)} placeholder="เช่น 1-1,1-2,2-1,2-2" />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Std Cavity Count</label>
+                                    <input className="form-input" type="number" min="1" value={editMold.standardCavityCount ?? ''} onChange={e => handleEditChange('standardCavityCount', e.target.value)} />
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Std Cavity No.</label>
+                                    <input className="form-input" value={editMold.standardCavityNo || ''} onChange={e => handleEditChange('standardCavityNo', e.target.value)} placeholder="เช่น 1-1,1-2,2-1,2-2" />
+                                </div>
+                            </div>
+                            <div className="form-group" style={{ marginTop: 10 }}>
+                                <label className="form-label">คำอธิบาย</label>
+                                <input className="form-input" value={editMold.description || ''} onChange={e => handleEditChange('description', e.target.value)} />
+                            </div>
+                            <div style={{ marginTop: 10 }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                                    <input type="checkbox" checked={editMold.isActive !== false} onChange={e => handleEditChange('isActive', e.target.checked)} />
+                                    <span className="form-label" style={{ margin: 0 }}>เปิดใช้งาน (Active)</span>
+                                </label>
+                            </div>
+                            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
+                                <button className="cancel-button" onClick={() => setEditMold(null)}>ยกเลิก</button>
+                                <button className="save-button" onClick={handleSave} disabled={saving}>
+                                    {saving ? 'กำลังบันทึก...' : 'บันทึก'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

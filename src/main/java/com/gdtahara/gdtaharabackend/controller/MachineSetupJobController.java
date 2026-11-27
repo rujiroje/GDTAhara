@@ -3,7 +3,10 @@ package com.gdtahara.gdtaharabackend.controller;
 import com.gdtahara.gdtaharabackend.dto.*;
 import com.gdtahara.gdtaharabackend.model.MachineSetupJob;
 import com.gdtahara.gdtaharabackend.model.MoldMaster;
+import com.gdtahara.gdtaharabackend.model.SetupJobPhoto;
+import com.gdtahara.gdtaharabackend.repository.SetupJobPhotoRepository;
 import com.gdtahara.gdtaharabackend.service.MachineSetupJobService;
+import com.gdtahara.gdtaharabackend.service.QaService;
 import com.gdtahara.gdtaharabackend.service.SetupTimeLogService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.persistence.EntityNotFoundException;
@@ -14,7 +17,13 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.Principal;
 import java.time.LocalDate;
 import java.util.List;
@@ -31,11 +40,17 @@ public class MachineSetupJobController {
 
     private final MachineSetupJobService machineSetupJobService;
     private final SetupTimeLogService setupTimeLogService;
+    private final SetupJobPhotoRepository setupJobPhotoRepository;
+    private final QaService qaService;
 
     public MachineSetupJobController(MachineSetupJobService machineSetupJobService,
-                                     SetupTimeLogService setupTimeLogService) {
+                                     SetupTimeLogService setupTimeLogService,
+                                     SetupJobPhotoRepository setupJobPhotoRepository,
+                                     QaService qaService) {
         this.machineSetupJobService = machineSetupJobService;
         this.setupTimeLogService = setupTimeLogService;
+        this.setupJobPhotoRepository = setupJobPhotoRepository;
+        this.qaService = qaService;
     }
 
     // ── Job lifecycle ─────────────────────────────────────────────────────────
@@ -59,8 +74,10 @@ public class MachineSetupJobController {
     }
 
     @PutMapping("/{id}/start")
-    public ResponseEntity<SetupJobResponse> start(@PathVariable Long id, Principal principal) {
-        MachineSetupJob job = machineSetupJobService.startSetup(id, principal.getName());
+    public ResponseEntity<SetupJobResponse> start(@PathVariable Long id,
+                                                   @RequestParam(required = false) String moldCode,
+                                                   Principal principal) {
+        MachineSetupJob job = machineSetupJobService.startSetup(id, principal.getName(), moldCode);
         return ResponseEntity.ok(SetupJobResponse.from(job));
     }
 
@@ -157,10 +174,108 @@ public class MachineSetupJobController {
         return ResponseEntity.noContent().build();
     }
 
+    @PatchMapping("/{id}/time-logs/{logId}")
+    public ResponseEntity<SetupTimeLogDto> updateLogDescription(
+            @PathVariable Long id,
+            @PathVariable Long logId,
+            @RequestBody Map<String, String> body,
+            Principal principal) {
+        String desc = body.getOrDefault("description", "");
+        return ResponseEntity.ok(setupTimeLogService.updateDescription(id, logId, desc, principal.getName()));
+    }
+
     @PutMapping("/{id}/time-logs/end-all")
     public ResponseEntity<List<SetupTimeLogDto>> endAllLogs(
             @PathVariable Long id,
             Principal principal) {
         return ResponseEntity.ok(setupTimeLogService.endAllRunningLogs(id, principal.getName()));
+    }
+
+    // ── Setup Job Photo ───────────────────────────────────────────────────────
+
+    private static final String SETUP_PHOTO_DIR = "uploads/setup-photos";
+
+    @GetMapping("/{jobId}/photos")
+    public ResponseEntity<List<Map<String, Object>>> listJobPhotos(@PathVariable Long jobId) {
+        List<Map<String, Object>> result = setupJobPhotoRepository
+                .findByJobIdOrderByUploadedAtAsc(jobId)
+                .stream()
+                .map(p -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", p.getId());
+                    m.put("filename", p.getFilename());
+                    m.put("url", "/api/setup-checklist/photos/" + p.getFilename());
+                    m.put("uploadedBy", p.getUploadedBy());
+                    m.put("uploadedAt", p.getUploadedAt().toString());
+                    m.put("timeLogId", p.getTimeLogId());
+                    m.put("qaInspectionId", p.getQaInspectionId());
+                    return m;
+                })
+                .toList();
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/{jobId}/photos")
+    @PreAuthorize("hasAnyRole('Technician','Production Control','DataAdmin','ADMIN','Shift Leader','QA')")
+    public ResponseEntity<Map<String, Object>> uploadJobPhoto(
+            @PathVariable Long jobId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) Long timeLogId,
+            @RequestParam(required = false) Long qaInspectionId,
+            Principal principal) throws IOException {
+        String original = file.getOriginalFilename();
+        String ext = (original != null && original.contains("."))
+                ? original.substring(original.lastIndexOf('.')).replaceAll("[^a-zA-Z0-9.]", "")
+                : ".jpg";
+        String filename = "job" + jobId + "_" + System.currentTimeMillis() + ext;
+        Path dir = Paths.get(SETUP_PHOTO_DIR);
+        Files.createDirectories(dir);
+        Files.copy(file.getInputStream(), dir.resolve(filename), StandardCopyOption.REPLACE_EXISTING);
+
+        SetupJobPhoto photo = new SetupJobPhoto();
+        photo.setJobId(jobId);
+        photo.setFilename(filename);
+        photo.setUploadedBy(principal != null ? principal.getName() : "unknown");
+        photo.setTimeLogId(timeLogId);
+        photo.setQaInspectionId(qaInspectionId);
+        SetupJobPhoto saved = setupJobPhotoRepository.save(photo);
+
+        logger.info("Uploaded setup photo for job {} timelog {} qa {}: {}", jobId, timeLogId, qaInspectionId, filename);
+        Map<String, Object> resp = new java.util.LinkedHashMap<>();
+        resp.put("id", saved.getId());
+        resp.put("filename", filename);
+        resp.put("url", "/api/setup-checklist/photos/" + filename);
+        resp.put("timeLogId", timeLogId);
+        resp.put("qaInspectionId", qaInspectionId);
+        return ResponseEntity.ok(resp);
+    }
+
+    @DeleteMapping("/{jobId}/photos/{photoId}")
+    public ResponseEntity<Void> deleteJobPhoto(
+            @PathVariable Long jobId,
+            @PathVariable Long photoId) {
+        setupJobPhotoRepository.deleteByJobIdAndId(jobId, photoId);
+        return ResponseEntity.noContent().build();
+    }
+
+    // ── Setup QA Inspection ───────────────────────────────────────────────────
+
+    @PostMapping("/{jobId}/qa-request")
+    public ResponseEntity<SetupQaInspectionDto> requestQaInspection(
+            @PathVariable Long jobId,
+            @RequestParam(required = false) Long timeLogId) {
+        return ResponseEntity.ok(qaService.requestInspection(jobId, timeLogId));
+    }
+
+    @GetMapping("/{jobId}/qa-inspections")
+    public ResponseEntity<List<SetupQaInspectionDto>> getAllQaInspections(@PathVariable Long jobId) {
+        return ResponseEntity.ok(qaService.getAllInspectionsForJob(jobId));
+    }
+
+    @GetMapping("/{jobId}/qa-inspection")
+    public ResponseEntity<SetupQaInspectionDto> getQaInspection(@PathVariable Long jobId) {
+        return qaService.getLatestInspectionForJob(jobId)
+                .map(ResponseEntity::ok)
+                .orElse(ResponseEntity.noContent().build());
     }
 }

@@ -17,4 +17,5 @@ public interface SetupTimeLogService {
     void deleteLog(Long jobId, Long logId, String username);
     boolean hasRunningLogs(Long jobId);
     List<SetupTimeLogDto> endAllRunningLogs(Long jobId, String username);
+    SetupTimeLogDto updateDescription(Long jobId, Long logId, String description, String username);
 }
